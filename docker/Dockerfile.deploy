@@ -1,0 +1,109 @@
+# FreeSWITCH 部署环境
+# 基于 Ubuntu 22.04
+# 支持架构: linux/amd64, linux/arm64
+ARG BUILDPLATFORM
+ARG TARGETPLATFORM
+ARG TARGETARCH
+
+FROM --platform=$BUILDPLATFORM ubuntu:22.04 AS base
+
+# 设置架构相关变量
+ARG TARGETPLATFORM
+ARG TARGETARCH
+
+# 避免交互式提示
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 配置国内镜像源 (阿里云)
+RUN sed -i 's/archive.ubuntu.com/mirrors.aliyun.com/g' /etc/apt/sources.list && \
+    sed -i 's/security.ubuntu.com/mirrors.aliyun.com/g' /etc/apt/sources.list
+
+# 安装运行时依赖
+RUN apt-get update && apt-get install -y \
+    # 基础库
+    libasound2 \
+    libsndfile1 \
+    libpulse0 \
+    libavformat58 \
+    libavcodec58 \
+    libavutil56 \
+    libswscale5 \
+    libopus0 \
+    libogg0 \
+    libvorbis0a \
+    libssl1.1 \
+    libcurl4 \
+    libpq5 \
+    libsqlite3-0 \
+    libxml2 \
+    libjpeg-turbo8 \
+    libpng16-16 \
+    libtiff5 \
+    libncurses5 \
+    libreadline8 \
+    libldns1 \
+    libedit2 \
+    libvpx6 \
+    libspeex1 \
+    libspeexdsp1 \
+    libpcre3 \
+    \
+    # 网络工具
+    net-tools \
+    iputils-ping \
+    \
+    # 日志工具
+    rsyslog \
+    logrotate \
+    \
+    # 用户管理
+    sudo \
+    locales \
+    && rm -rf /var/lib/apt/lists/*
+
+# 设置 locale
+RUN locale-gen en_US.UTF-8
+ENV LANG=en_US.UTF-8
+ENV LANGUAGE=en_US:en
+ENV LC_ALL=en_US.UTF-8
+
+# 创建 freeswitch 用户
+RUN groupadd -g 1000 freeswitch && \
+    useradd -u 1000 -g freeswitch -m -s /bin/bash freeswitch
+
+# 创建必要的目录
+RUN mkdir -p /etc/freeswitch \
+    /var/log/freeswitch \
+    /var/lib/freeswitch \
+    /var/run/freeswitch \
+    /usr/local/freeswitch \
+    && chown -R freeswitch:freeswitch /etc/freeswitch \
+    && chown -R freeswitch:freeswitch /var/log/freeswitch \
+    && chown -R freeswitch:freeswitch /var/lib/freeswitch \
+    && chown -R freeswitch:freeswitch /var/run/freeswitch \
+    && chown -R freeswitch:freeswitch /usr/local/freeswitch
+
+# 从编译阶段复制 FreeSWITCH 文件
+# 注意: 构建时使用 --from=build 或者单独构建后复制
+COPY --chown=freeswitch:freeswitch deploy/freeswitch-config /etc/freeswitch/
+COPY --chown=freeswitch:freeswitch deploy/freeswitch-bin /usr/local/freeswitch/
+COPY --chown=freeswitch:freeswitch deploy/freeswitch-lib /usr/local/freeswitch/
+
+# 暴露 FreeSWITCH 常用端口
+EXPOSE 5060/tcp 5060/udp 5080/tcp 5080/udp
+EXPOSE 8021/tcp
+EXPOSE 16384-32768/udp
+
+# 设置工作目录
+WORKDIR /usr/local/freeswitch
+
+# 切换到 freeswitch 用户
+USER freeswitch
+
+# 健康检查
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD fs_cli -x "status" | grep -q "UP" || exit 1
+
+# 启动 FreeSWITCH
+ENTRYPOINT ["/usr/local/freeswitch/bin/freeswitch"]
+CMD ["-nonat", "-rp", "-nosql", "-u", "freeswitch", "-g", "freeswitch"]

@@ -1,0 +1,218 @@
+# FreeSWITCH 编译和调试环境
+# 基于 Ubuntu 22.04
+# 支持架构: linux/amd64, linux/arm64
+ARG BUILDPLATFORM
+ARG TARGETPLATFORM
+ARG TARGETARCH
+
+FROM --platform=$BUILDPLATFORM ubuntu:22.04 AS base
+
+# 设置架构相关变量
+ARG TARGETPLATFORM
+ARG TARGETARCH
+
+# 避免交互式提示
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 配置国内镜像源 (阿里云)
+RUN sed -i 's/archive.ubuntu.com/mirrors.aliyun.com/g' /etc/apt/sources.list && \
+    sed -i 's/security.ubuntu.com/mirrors.aliyun.com/g' /etc/apt/sources.list
+
+# 安装编译 FreeSWITCH 所需的依赖
+RUN apt-get update && apt-get install -y \
+    # 基础构建工具
+    build-essential \
+    cmake \
+    automake \
+    autoconf \
+    libtool \
+    libtool-bin \
+    pkg-config \
+    nasm \
+    \
+    # 版本控制
+    git \
+    subversion \
+    \
+    # 系统库
+    zlib1g-dev \
+    libdb-dev \
+    unixodbc-dev \
+    libgdbm-dev \
+    bison \
+    uuid-dev \
+    \
+    # 音频和视频库
+    libasound2-dev \
+    libsndfile1-dev \
+    libpulse-dev \
+    libflac-dev \
+    libavformat-dev \
+    libavcodec-dev \
+    libavutil-dev \
+    libswscale-dev \
+    libswresample-dev \
+    libopus-dev \
+    libogg-dev \
+    libvorbis-dev \
+    libmp3lame-dev \
+    libmpg123-dev \
+    libshout3-dev \
+    # G.722.1 (Siren) 使用 FreeSWITCH 内置实现,无需外部库 \
+    \
+    # SSL 和加密
+    libssl-dev \
+    libcurl4-openssl-dev \
+    \
+    # 数据库
+    libpq-dev \
+    libsqlite3-dev \
+    libmariadb-dev \
+    \
+    # XML 和解析
+    libxml2-dev \
+    libexpat1-dev \
+    \
+    # 其他依赖
+    libjpeg-dev \
+    libpng-dev \
+    libtiff5-dev \
+    libncurses5-dev \
+    libreadline-dev \
+    libldns-dev \
+    libedit-dev \
+    libyuv-dev \
+    libvpx-dev \
+    libpcre2-dev \
+    libspeex-dev \
+    libspeexdsp-dev \
+    libtpl-dev \
+    \
+    # mod_verto 可选依赖
+    flite1-dev \
+    libmongoc-dev \
+    libmemcached-dev \
+    \
+    # 编程语言支持
+    python3-dev \
+    erlang-dev \
+    liblua5.2-dev \
+    \
+    # 调试工具
+    gdb \
+    valgrind \
+    strace \
+    ltrace \
+    \
+    # 网络工具
+    net-tools \
+    iputils-ping \
+    tcpdump \
+    wireshark-common \
+    \
+    # 编辑器
+    vim \
+    nano \
+    \
+    # 其他工具
+    wget \
+    curl \
+    zip \
+    unzip \
+    sudo \
+    locales \
+    && rm -rf /var/lib/apt/lists/*
+
+# 编译安装 spandsp 3.0.0 (Ubuntu 仓库版本 0.0.6 太低，FreeSWITCH 需要 >= 3.0)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    autoconf \
+    automake \
+    libtool \
+    libtool-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && cd /tmp \
+    && git clone --depth 1 https://github.com/freeswitch/spandsp.git \
+    && cd spandsp \
+    && ./bootstrap.sh \
+    && ./configure CFLAGS="-g -ggdb" --with-pic --prefix=/usr \
+    && make -j$(nproc) \
+    && make install \
+    && ldconfig \
+    && cd / \
+    && rm -rf /tmp/spandsp
+
+# 编译安装 sofia-sip (Ubuntu 仓库版本 1.12.11 太旧，需要 1.13+)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    autoconf \
+    automake \
+    libtool \
+    libtool-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && cd /tmp \
+    && git clone --depth 1 --branch v1.13.17 https://github.com/freeswitch/sofia-sip.git \
+    && cd sofia-sip \
+    && ./bootstrap.sh \
+    && ./configure CFLAGS="-g -ggdb" --with-pic --with-glib=no --without-doxygen --disable-stun --prefix=/usr \
+    && make -j$(nproc) \
+    && make install \
+    && ldconfig \
+    && cd / \
+    && rm -rf /tmp/sofia-sip
+
+# 编译安装 libks2 (mod_verto 需要) - 步骤1: 安装依赖
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libssl-dev \
+    libuv1-dev
+
+# 步骤2: 克隆源码 (完整克隆，避免 git describe 失败)
+RUN cd /tmp && \
+    git clone https://github.com/signalwire/libks.git
+
+# 步骤3: 编译
+RUN cd /tmp/libks && \
+    cmake -DCMAKE_INSTALL_PREFIX=/usr . && \
+    make -j$(nproc)
+
+# 步骤4: 安装
+RUN cd /tmp/libks && \
+    make install && \
+    ldconfig
+
+# 步骤5: 清理
+RUN cd / && \
+    rm -rf /tmp/libks && \
+    rm -rf /var/lib/apt/lists/*
+
+# 编译安装 signalwire-c (官方推荐，mod_signalwire 等模块需要)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && cd /tmp \
+    && git clone --depth 1 https://github.com/signalwire/signalwire-c.git \
+    && cd signalwire-c \
+    && PKG_CONFIG_PATH=/usr/lib/pkgconfig cmake -DCMAKE_INSTALL_PREFIX=/usr . \
+    && make -j$(nproc) \
+    && make install \
+    && ldconfig \
+    && cd / \
+    && rm -rf /tmp/signalwire-c
+
+# 设置 locale
+RUN locale-gen en_US.UTF-8
+ENV LANG=en_US.UTF-8
+ENV LANGUAGE=en_US:en
+ENV LC_ALL=en_US.UTF-8
+
+# 创建 freeswitch 用户
+RUN groupadd -g 1000 freeswitch && \
+    useradd -u 1000 -g freeswitch -m -s /bin/bash freeswitch && \
+    echo "freeswitch ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+
+# 设置工作目录
+WORKDIR /home/freeswitch
+
+# 切换到 freeswitch 用户
+USER freeswitch
+
+# 默认命令
+CMD ["/bin/bash"]

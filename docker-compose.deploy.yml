@@ -1,0 +1,85 @@
+version: '3.8'
+
+# FreeSWITCH 部署环境
+# 用于生产环境部署
+
+services:
+  freeswitch:
+    image: freeswitch-deploy:latest
+    container_name: freeswitch-deploy
+    restart: unless-stopped
+    
+    # 端口映射
+    ports:
+      # SIP 端口
+      - "5060:5060/tcp"
+      - "5060:5060/udp"
+      - "5080:5080/tcp"
+      - "5080:5080/udp"
+      # ESL 端口
+      - "8021:8021/tcp"
+      # RTP 媒体端口
+      - "16384-32768:16384-32768/udp"
+    
+    # 数据卷挂载
+    volumes:
+      # 配置文件
+      - ./config:/etc/freeswitch:ro
+      # 日志文件
+      - ./logs:/var/log/freeswitch
+      # 录音文件
+      - ./recordings:/var/lib/freeswitch/recordings
+      # 语音邮件
+      - ./voicemail:/var/lib/freeswitch/storage/voicemail
+      # 数据库
+      - ./db:/var/lib/freeswitch/db
+    
+    # 环境变量
+    environment:
+      - TZ=Asia/Shanghai
+      - LANG=en_US.UTF-8
+    
+    # 网络配置
+    networks:
+      - freeswitch-network
+    
+    # 健康检查
+    healthcheck:
+      test: ["CMD", "fs_cli", "-x", "status"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    
+    # 日志配置
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    
+    # 资源限制
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    
+    # 安全选项
+    security_opt:
+      - no-new-privileges:true
+    
+    # 只读根文件系统 (可选，增强安全性)
+    # read_only: true
+    
+    # 临时文件系统 (如果启用 read_only)
+    # tmpfs:
+    #   - /tmp
+    #   - /var/run
+
+networks:
+  freeswitch-network:
+    driver: bridge

@@ -1,0 +1,58 @@
+version: '3.8'
+
+services:
+  # FreeSWITCH 编译环境
+  freeswitch-build:
+    image: freeswitch-build:latest  # 使用已构建的镜像
+    container_name: freeswitch-build
+    volumes:
+      # 挂载源代码目录
+      - ./freeswitch-code:/home/freeswitch/freeswitch-src
+      # 挂载编译输出目录
+      - ./build-output:/home/freeswitch/build-output
+      # 持久化依赖缓存
+      - build-cache:/home/freeswitch/.cache
+      # 挂载 docker 配置和脚本
+      - ./docker:/home/freeswitch/docker
+    working_dir: /home/freeswitch/freeswitch-src
+    stdin_open: true
+    tty: true
+    environment:
+      - DEBIAN_FRONTEND=noninteractive
+    networks:
+      - freeswitch-network
+
+  # FreeSWITCH 部署环境
+  freeswitch-deploy:
+    image: freeswitch-deploy:latest  # 使用已构建的镜像
+    container_name: freeswitch-deploy
+    ports:
+      # SIP 端口
+      - "5060:5060/tcp"
+      - "5060:5060/udp"
+      - "5080:5080/tcp"
+      - "5080:5080/udp"
+      # ESL 端口
+      - "8021:8021/tcp"
+      # RTP 端口范围
+      - "16384-32768:16384-32768/udp"
+    volumes:
+      # 配置文件
+      - ./config/freeswitch:/etc/freeswitch
+      # 日志
+      - ./logs/freeswitch:/var/log/freeswitch
+      # 录音和媒体文件
+      - ./media:/var/lib/freeswitch
+    environment:
+      - DEBIAN_FRONTEND=noninteractive
+    networks:
+      - freeswitch-network
+    restart: unless-stopped
+
+networks:
+  freeswitch-network:
+    driver: bridge
+
+volumes:
+  build-cache:
+    driver: local

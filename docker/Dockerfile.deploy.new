@@ -1,0 +1,149 @@
+# FreeSWITCH 部署镜像
+# 使用多阶段构建，从编译镜像复制已编译的二进制文件
+# 基于 Ubuntu 22.04
+# 支持架构: linux/amd64, linux/arm64
+
+# ===== 第一阶段: 使用编译镜像 =====
+FROM freeswitch-build:latest AS builder
+
+# 确保已编译
+RUN cd /home/freeswitch/freeswitch-src && \
+    ./bootstrap.sh -j && \
+    ./configure && \
+    make -j$(nproc) && \
+    sudo make install
+
+# ===== 第二阶段: 构建干净的部署镜像 =====
+FROM ubuntu:22.04
+
+# 设置架构相关变量
+ARG TARGETPLATFORM
+ARG TARGETARCH
+
+# 避免交互式提示
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 配置国内镜像源 (阿里云)
+RUN sed -i 's/archive.ubuntu.com/mirrors.aliyun.com/g' /etc/apt/sources.list && \
+    sed -i 's/security.ubuntu.com/mirrors.aliyun.com/g' /etc/apt/sources.list
+
+# 安装运行时依赖 (仅运行时需要的库，不包含编译工具)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    # 基础库
+    libasound2 \
+    libsndfile1 \
+    libpulse0 \
+    libavformat58 \
+    libavcodec58 \
+    libavutil56 \
+    libswscale5 \
+    libswresample3 \
+    libopus0 \
+    libogg0 \
+    libvorbis0a \
+    libmp3lame0 \
+    libmpg123-0 \
+    libshout3 \
+    libssl3 \
+    libcurl4 \
+    libpq5 \
+    libsqlite3-0 \
+    libmariadb3 \
+    libxml2 \
+    libjpeg8 \
+    libpng16-16 \
+    libtiff5 \
+    libncurses5 \
+    libreadline8 \
+    libldns1 \
+    libedit2 \
+    libyuv0 \
+    libvpx7 \
+    libspeex1 \
+    libspeexdsp1 \
+    libpcre2-8-0 \
+    libflite1 \
+    libmongoc-1.0-0 \
+    libmemcached11 \
+    libuuid1 \
+    libdb5.3 \
+    unixodbc \
+    libgdbm6 \
+    libtcl8.6 \
+    liblua5.2 \
+    libpython3.10 \
+    zlib1g \
+    \
+    # 工具
+    net-tools \
+    iputils-ping \
+    curl \
+    wget \
+    sudo \
+    locales \
+    rsyslog \
+    logrotate \
+    && rm -rf /var/lib/apt/lists/* \
+    && ldconfig
+
+# 设置 locale
+RUN locale-gen en_US.UTF-8
+ENV LANG=en_US.UTF-8
+ENV LANGUAGE=en_US:en
+ENV LC_ALL=en_US.UTF-8
+
+# 创建 freeswitch 用户
+RUN groupadd -g 1000 freeswitch && \
+    useradd -u 1000 -g freeswitch -m -s /bin/bash freeswitch && \
+    echo "freeswitch ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+
+# 从编译阶段复制 FreeSWITCH
+COPY --from=builder /usr/local/freeswitch /usr/local/freeswitch
+
+# 从编译阶段复制源码编译的依赖库
+# 这些库在 Ubuntu 22.04 中版本太低或不存在，必须从编译镜像复制
+COPY --from=builder /usr/lib/libspandsp* /usr/lib/
+COPY --from=builder /usr/lib/x86_64-linux-gnu/libspandsp* /usr/lib/x86_64-linux-gnu/
+COPY --from=builder /usr/lib/libsofia-sip-ua* /usr/lib/
+COPY --from=builder /usr/lib/x86_64-linux-gnu/libsofia-sip-ua* /usr/lib/x86_64-linux-gnu/
+COPY --from=builder /usr/lib/libks* /usr/lib/
+COPY --from=builder /usr/lib/x86_64-linux-gnu/libks* /usr/lib/x86_64-linux-gnu/
+COPY --from=builder /usr/lib/libsignalwire* /usr/lib/
+COPY --from=builder /usr/lib/x86_64-linux-gnu/libsignalwire* /usr/lib/x86_64-linux-gnu/
+COPY --from=builder /usr/lib/pkgconfig/spandsp.pc /usr/lib/pkgconfig/
+COPY --from=builder /usr/lib/pkgconfig/sofia-sip-ua*.pc /usr/lib/pkgconfig/
+COPY --from=builder /usr/lib/pkgconfig/libks.pc /usr/lib/pkgconfig/
+COPY --from=builder /usr/lib/pkgconfig/signalwire*.pc /usr/lib/pkgconfig/
+
+# 更新动态链接器缓存
+RUN ldconfig
+
+# 设置权限
+RUN chown -R freeswitch:freeswitch /usr/local/freeswitch
+
+# 创建必要的目录
+RUN mkdir -p /var/log/freeswitch \
+    /var/lib/freeswitch \
+    /var/run/freeswitch \
+    && chown -R freeswitch:freeswitch /var/log/freeswitch \
+    && chown -R freeswitch:freeswitch /var/lib/freeswitch \
+    && chown -R freeswitch:freeswitch /var/run/freeswitch
+
+# 暴露 FreeSWITCH 常用端口
+EXPOSE 5060/tcp 5060/udp 5080/tcp 5080/udp
+EXPOSE 8021/tcp
+EXPOSE 16384-32768/udp
+
+# 设置工作目录
+WORKDIR /usr/local/freeswitch
+
+# 切换到 freeswitch 用户
+USER freeswitch
+
+# 健康检查
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD fs_cli -x "status" | grep -q "UP" || exit 1
+
+# 启动 FreeSWITCH
+ENTRYPOINT ["/usr/local/freeswitch/bin/freeswitch"]
+CMD ["-nonat", "-rp"]
